@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      window.MathJax = {
+        tex: { inlineMath: [["\\(", "\\)"], ["$", "$"]] },
+        svg: { fontCache: "global" },
+      };
+    </script>
+    <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <title>HySecure</title>
   </head>
@@ -68,16 +75,23 @@
         <div class="grid md:grid-cols-2 gap-4">
           <div class="p-3 rounded border border-slate-700 bg-slate-950">
             <h3 class="font-semibold text-violet-300">Similarity Formulae</h3>
-            <p class="text-sm text-slate-300 mt-2">MSE = (1/N) * sum((I - K)^2)</p>
-            <p class="text-sm text-slate-300">PSNR = 10 * log10((255^2)/MSE)</p>
-            <p class="text-sm text-slate-300">SSIM = ((2mu_xmu_y + c1)(2sigma_xy + c2))/((mu_x^2 + mu_y^2 + c1)(sigma_x^2 + sigma_y^2 + c2))</p>
-            <p class="text-xs text-slate-400 mt-2">I, K: original/stego intensity; N: total values; mu: local mean; sigma: variance/covariance terms.</p>
+            <p class="text-sm text-slate-200 mt-2 overflow-x-auto">\( \mathrm{MSE}=\frac{1}{N}\sum_{i=1}^{N}(I_i-K_i)^2 \)</p>
+            <p class="text-sm text-slate-200 overflow-x-auto">\( \mathrm{PSNR}=10\log_{10}\!\left(\frac{255^2}{\mathrm{MSE}}\right) \)</p>
+            <p class="text-sm text-slate-200 overflow-x-auto">\( \mathrm{SSIM}(x,y)=\frac{(2\mu_x\mu_y + C_1)(2\sigma_{xy}+C_2)}{(\mu_x^2+\mu_y^2+C_1)(\sigma_x^2+\sigma_y^2+C_2)} \)</p>
+            <p class="text-xs text-slate-400 mt-2">
+              \(I_i, K_i\): original/stego intensity values; \(N\): total compared values;
+              \(\mu\): local mean; \(\sigma^2\): local variance; \(\sigma_{xy}\): covariance.
+            </p>
           </div>
           <div class="p-3 rounded border border-slate-700 bg-slate-950">
             <h3 class="font-semibold text-amber-300">Steganalysis Formulae</h3>
-            <p class="text-sm text-slate-300 mt-2">Entropy H = -sum(p(i) * log2(p(i)))</p>
-            <p class="text-sm text-slate-300">Chi-square = sum((O - E)^2 / E) over pair bins</p>
-            <p class="text-xs text-slate-400 mt-2">p(i): normalized histogram probability, O: observed bin count, E: expected paired-bin mean.</p>
+            <p class="text-sm text-slate-200 mt-2 overflow-x-auto">\( H=-\sum_{i=0}^{255} p(i)\log_2 p(i) \)</p>
+            <p class="text-sm text-slate-200 overflow-x-auto">\( \chi^2=\sum_{k}\frac{(O_k-E_k)^2}{E_k} \)</p>
+            <p class="text-sm text-slate-200 overflow-x-auto">\( E_k=\frac{O_{2k}+O_{2k+1}}{2} \)</p>
+            <p class="text-xs text-slate-400 mt-2">
+              \(p(i)\): normalized histogram probability; \(O_k\): observed bin count;
+              \(E_k\): expected paired-bin count for \((2k,2k+1)\).
+            </p>
           </div>
         </div>
 
