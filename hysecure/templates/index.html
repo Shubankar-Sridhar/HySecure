@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <title>HySecure</title>
   </head>
   <body class="bg-slate-950 text-slate-100 min-h-screen p-6">
@@ -37,6 +38,60 @@
         >
           Extract
         </button>
+      </section>
+
+      <section class="p-4 rounded-lg bg-slate-900 border border-slate-700 space-y-4">
+        <h2 class="text-xl font-semibold">Independent Analysis (Similarity + Steganalysis)</h2>
+        <div class="grid md:grid-cols-2 gap-3">
+          <label class="block">Original PNG
+            <input id="analysis-original" type="file" accept=".png" class="block w-full mt-1" />
+          </label>
+          <label class="block">Stego PNG
+            <input id="analysis-stego" type="file" accept=".png" class="block w-full mt-1" />
+          </label>
+        </div>
+        <div class="flex flex-wrap gap-3">
+          <button
+            id="similarity-btn"
+            class="px-4 py-2 bg-violet-600 hover:bg-violet-500 active:bg-violet-700 disabled:opacity-60 disabled:cursor-not-allowed rounded transition-colors"
+          >
+            Run Similarity Metrics
+          </button>
+          <button
+            id="steganalysis-btn"
+            class="px-4 py-2 bg-amber-600 hover:bg-amber-500 active:bg-amber-700 disabled:opacity-60 disabled:cursor-not-allowed rounded transition-colors"
+          >
+            Run Steganalysis
+          </button>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="p-3 rounded border border-slate-700 bg-slate-950">
+            <h3 class="font-semibold text-violet-300">Similarity Formulae</h3>
+            <p class="text-sm text-slate-300 mt-2">MSE = (1/N) * sum((I - K)^2)</p>
+            <p class="text-sm text-slate-300">PSNR = 10 * log10((255^2)/MSE)</p>
+            <p class="text-sm text-slate-300">SSIM = ((2mu_xmu_y + c1)(2sigma_xy + c2))/((mu_x^2 + mu_y^2 + c1)(sigma_x^2 + sigma_y^2 + c2))</p>
+            <p class="text-xs text-slate-400 mt-2">I, K: original/stego intensity; N: total values; mu: local mean; sigma: variance/covariance terms.</p>
+          </div>
+          <div class="p-3 rounded border border-slate-700 bg-slate-950">
+            <h3 class="font-semibold text-amber-300">Steganalysis Formulae</h3>
+            <p class="text-sm text-slate-300 mt-2">Entropy H = -sum(p(i) * log2(p(i)))</p>
+            <p class="text-sm text-slate-300">Chi-square = sum((O - E)^2 / E) over pair bins</p>
+            <p class="text-xs text-slate-400 mt-2">p(i): normalized histogram probability, O: observed bin count, E: expected paired-bin mean.</p>
+          </div>
+        </div>
+
+        <div id="analysis-summary" class="grid md:grid-cols-3 gap-3 text-sm"></div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="p-3 rounded border border-slate-700 bg-slate-950">
+            <h3 class="font-semibold mb-2 text-cyan-300">Histogram Overlay</h3>
+            <canvas id="hist-chart" height="170"></canvas>
+          </div>
+          <div class="p-3 rounded border border-slate-700 bg-slate-950">
+            <h3 class="font-semibold mb-2 text-pink-300">Absolute Histogram Deviation</h3>
+            <canvas id="delta-chart" height="170"></canvas>
+          </div>
+        </div>
       </section>
 
       <div id="status" class="p-3 bg-slate-900 border border-slate-700 rounded flex items-center gap-3">

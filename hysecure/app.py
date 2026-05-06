@@ -14,6 +14,8 @@ from fastapi.templating import Jinja2Templates
 from .crypto_vault import build_crypto_payload, generate_rsa_keypair, unpack_and_decrypt_crypto_payload
 from .ecc_handler import compute_nsym, rs_decode, rs_encode
 from .engine import embed_payload, extract_payload
+from .similarity import compute_similarity_metrics
+from .steganalysis import compute_steganalysis
 from .utils import ensure_rgb_uint8, validate_seed, validate_user_key
 
 app = FastAPI(title="HySecure v2")
@@ -73,5 +75,39 @@ async def extract(image: UploadFile = File(...), key_file: UploadFile = File(...
         recovered_crypto = rs_decode(payload, rs_parity)
         message = unpack_and_decrypt_crypto_payload(recovered_crypto, private_key)
         return {"status": "ok", "message": message.decode("utf-8")}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/analyze/similarity")
+async def analyze_similarity(original: UploadFile = File(...), stego: UploadFile = File(...)):
+    try:
+        if not original.filename.lower().endswith(".png") or not stego.filename.lower().endswith(".png"):
+            return _err("Only PNG input is allowed.")
+        raw_original = await original.read()
+        raw_stego = await stego.read()
+        arr_original = np.frombuffer(raw_original, dtype=np.uint8)
+        arr_stego = np.frombuffer(raw_stego, dtype=np.uint8)
+        img_original = ensure_rgb_uint8(cv2.imdecode(arr_original, cv2.IMREAD_UNCHANGED))
+        img_stego = ensure_rgb_uint8(cv2.imdecode(arr_stego, cv2.IMREAD_UNCHANGED))
+        metrics = compute_similarity_metrics(img_original, img_stego)
+        return {"status": "ok", "metrics": metrics}
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@app.post("/analyze/steganalysis")
+async def analyze_steganalysis(original: UploadFile = File(...), stego: UploadFile = File(...)):
+    try:
+        if not original.filename.lower().endswith(".png") or not stego.filename.lower().endswith(".png"):
+            return _err("Only PNG input is allowed.")
+        raw_original = await original.read()
+        raw_stego = await stego.read()
+        arr_original = np.frombuffer(raw_original, dtype=np.uint8)
+        arr_stego = np.frombuffer(raw_stego, dtype=np.uint8)
+        img_original = ensure_rgb_uint8(cv2.imdecode(arr_original, cv2.IMREAD_UNCHANGED))
+        img_stego = ensure_rgb_uint8(cv2.imdecode(arr_stego, cv2.IMREAD_UNCHANGED))
+        metrics = compute_steganalysis(img_original, img_stego)
+        return {"status": "ok", "metrics": metrics}
     except Exception as exc:
         return _err(str(exc))
