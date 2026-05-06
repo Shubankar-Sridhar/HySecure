@@ -1,8 +1,22 @@
 const statusBox = document.getElementById("status");
+const statusText = document.getElementById("status-text");
+const spinner = document.getElementById("spinner");
+const embedBtn = document.getElementById("embed-btn");
+const extractBtn = document.getElementById("extract-btn");
 
 function setStatus(text, ok = true) {
-  statusBox.textContent = text;
-  statusBox.className = `p-3 border rounded ${ok ? "bg-emerald-950 border-emerald-700" : "bg-rose-950 border-rose-700"}`;
+  statusText.textContent = text;
+  statusBox.className = `p-3 border rounded flex items-center gap-3 ${ok ? "bg-emerald-950 border-emerald-700" : "bg-rose-950 border-rose-700"}`;
+}
+
+function setBusy(isBusy, text = "Working...") {
+  spinner.classList.toggle("hidden", !isBusy);
+  embedBtn.disabled = isBusy;
+  extractBtn.disabled = isBusy;
+  if (isBusy) {
+    statusText.textContent = text;
+    statusBox.className = "p-3 border rounded bg-slate-900 border-slate-700 flex items-center gap-3";
+  }
 }
 
 function b64ToBlob(b64, mime) {
@@ -10,14 +24,16 @@ function b64ToBlob(b64, mime) {
   return new Blob([bytes], { type: mime });
 }
 
-document.getElementById("embed-btn").addEventListener("click", async () => {
+embedBtn.addEventListener("click", async () => {
   try {
+    setBusy(true, "Embedding message into image...");
     const image = document.getElementById("embed-image").files[0];
     const message = document.getElementById("embed-message").value;
     const key = document.getElementById("embed-key").value;
     const seed = document.getElementById("embed-seed").value;
     if (!image || !message || !key || !seed) {
       setStatus("All sender fields are required.", false);
+      setBusy(false);
       return;
     }
     const form = new FormData();
@@ -29,6 +45,7 @@ document.getElementById("embed-btn").addEventListener("click", async () => {
     const data = await res.json();
     if (data.status !== "ok") {
       setStatus(data.message || "Embed failed.", false);
+      setBusy(false);
       return;
     }
     const stegoBlob = b64ToBlob(data.stego_image_b64, "image/png");
@@ -47,18 +64,22 @@ document.getElementById("embed-btn").addEventListener("click", async () => {
     a2.click();
 
     setStatus("Embed successful. Downloaded stego.png and private_key.pem.");
+    setBusy(false);
   } catch (err) {
     setStatus(`Embed error: ${err}`, false);
+    setBusy(false);
   }
 });
 
-document.getElementById("extract-btn").addEventListener("click", async () => {
+extractBtn.addEventListener("click", async () => {
   try {
+    setBusy(true, "Extracting and verifying message...");
     const image = document.getElementById("extract-image").files[0];
     const keyFile = document.getElementById("extract-keyfile").files[0];
     const seed = document.getElementById("extract-seed").value;
     if (!image || !keyFile || !seed) {
       setStatus("All receiver fields are required.", false);
+      setBusy(false);
       return;
     }
     const form = new FormData();
@@ -69,10 +90,13 @@ document.getElementById("extract-btn").addEventListener("click", async () => {
     const data = await res.json();
     if (data.status !== "ok") {
       setStatus(data.message || "Extract failed.", false);
+      setBusy(false);
       return;
     }
     setStatus(`Extract successful. Message: ${data.message}`);
+    setBusy(false);
   } catch (err) {
     setStatus(`Extract error: ${err}`, false);
+    setBusy(false);
   }
 });
