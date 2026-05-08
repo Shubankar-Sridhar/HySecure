@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from typing import List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -82,6 +82,38 @@ def _build_block_groups(image: np.ndarray, seed: int) -> Tuple[List[Tuple[int, i
     rng.shuffle(dct_blocks)
     rng.shuffle(lsb_blocks)
     return dct_blocks, lsb_blocks, t_low, t_high
+
+
+def _build_gold_silver_blocks(image: np.ndarray, seed: int, min_gold_blocks: int) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
+    h, w, _ = image.shape
+    global_entropy = _entropy_int_from_values(image)
+    t_high = int(global_entropy * 9 // 10)
+    t_low = int(global_entropy * 5 // 10)
+
+    gold: List[Tuple[int, int]] = []
+    silver_with_score: List[Tuple[int, Tuple[int, int]]] = []
+    for y in range(0, h - (h % BLOCK_SIZE), BLOCK_SIZE):
+        for x in range(0, w - (w % BLOCK_SIZE), BLOCK_SIZE):
+            block = image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, :]
+            ent = _entropy_int_from_values(block)
+            if ent > t_high:
+                gold.append((y, x))
+            elif ent > t_low:
+                silver_with_score.append((ent, (y, x)))
+
+    if len(gold) < min_gold_blocks and silver_with_score:
+        silver_with_score.sort(key=lambda v: v[0], reverse=True)
+        needed = min_gold_blocks - len(gold)
+        promote = [coord for _, coord in silver_with_score[:needed]]
+        gold.extend(promote)
+        promoted_set = set(promote)
+        silver_with_score = [item for item in silver_with_score if item[1] not in promoted_set]
+
+    silver = [coord for _, coord in silver_with_score]
+    rng = random.Random(seed)
+    rng.shuffle(gold)
+    rng.shuffle(silver)
+    return gold, silver
 
 
 def _all_blocks(image: np.ndarray, seed: int) -> List[Tuple[int, int]]:
@@ -296,6 +328,127 @@ def _available_capacity_bits(dct_blocks: Sequence[Tuple[int, int]], lsb_blocks: 
     return len(dct_blocks) * len(MID_FREQ_COORDS) + len(lsb_blocks) * BLOCK_SIZE * BLOCK_SIZE * 3
 
 
+def _make_dct_carriers(blocks: Sequence[Tuple[int, int]]) -> List[Tuple[int, int, int, int]]:
+    carriers: List[Tuple[int, int, int, int]] = []
+    for y, x in blocks:
+        for py, px in MID_FREQ_COORDS:
+            carriers.append((y, x, py, px))
+    return carriers
+
+
+def _make_lsb_carriers(blocks: Sequence[Tuple[int, int]]) -> List[Tuple[int, int, int]]:
+    carriers: List[Tuple[int, int, int]] = []
+    for y, x in blocks:
+        for by in range(BLOCK_SIZE):
+            for bx in range(BLOCK_SIZE):
+                for c in range(3):
+                    carriers.append((y + by, x + bx, c))
+    return carriers
+
+
+def _embed_dct_bit_at_carrier(image: np.ndarray, carrier: Tuple[int, int, int, int], bit: int) -> None:
+    y, x, py, px = carrier
+    block = image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, 0].astype(np.float32)
+    coeff = cv2.dct(block)
+    quant = int(np.round(coeff[py, px] / DCT_QUANT_STEP))
+    if (quant & 1) != int(bit):
+        quant = quant + 1 if quant >= 0 else quant - 1
+    coeff[py, px] = float(quant * DCT_QUANT_STEP)
+    rebuilt = cv2.idct(coeff)
+    image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, 0] = np.clip(rebuilt, 0, 255).astype(np.uint8)
+
+
+def _extract_dct_bit_at_carrier(image: np.ndarray, carrier: Tuple[int, int, int, int]) -> int:
+    y, x, py, px = carrier
+    block = image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, 0].astype(np.float32)
+    coeff = cv2.dct(block)
+    quant = int(np.round(coeff[py, px] / DCT_QUANT_STEP))
+    return quant & 1
+
+
+def _compute_domain_assignment(total_bits: int, data_len_bytes: int, rs_parity: int, dct_capacity: int, lsb_capacity: int) -> Tuple[List[str], str]:
+    if dct_capacity + lsb_capacity < total_bits:
+        raise ValueError("Capacity exceeded")
+    if dct_capacity == 0:
+        return (["lsb"] * total_bits, "Low Robustness: GOLD capacity is zero. Fallback to 100% LSB.")
+
+    target_dct = total_bits // 2
+    target_dct = min(target_dct, dct_capacity)
+    target_lsb = total_bits - target_dct
+    if target_lsb > lsb_capacity:
+        extra = target_lsb - lsb_capacity
+        target_dct += extra
+        target_lsb = lsb_capacity
+    if target_dct > dct_capacity:
+        raise ValueError("Insufficient GOLD capacity for payload schedule.")
+
+    assignment: List[str] = [""] * total_bits
+    dct_used = 0
+    lsb_used = 0
+
+    # 1) Prioritize RS parity symbols into GOLD domain.
+    parity_bits = rs_parity * 8
+    if parity_bits > 0:
+        for idx in range(total_bits - parity_bits, total_bits):
+            if dct_used < target_dct:
+                assignment[idx] = "dct"
+                dct_used += 1
+
+    # 2) Split GCM tag bits 50-50 when possible.
+    if data_len_bytes >= 16:
+        tag_start = (data_len_bytes - 16) * 8
+        tag_end = data_len_bytes * 8
+        turn_dct = True
+        for idx in range(tag_start, min(tag_end, total_bits)):
+            if assignment[idx]:
+                continue
+            if turn_dct and dct_used < target_dct:
+                assignment[idx] = "dct"
+                dct_used += 1
+            elif lsb_used < target_lsb:
+                assignment[idx] = "lsb"
+                lsb_used += 1
+            elif dct_used < target_dct:
+                assignment[idx] = "dct"
+                dct_used += 1
+            turn_dct = not turn_dct
+
+    # 3) Fill remaining DCT quota from unassigned indices.
+    for idx in range(total_bits):
+        if dct_used >= target_dct:
+            break
+        if not assignment[idx]:
+            assignment[idx] = "dct"
+            dct_used += 1
+
+    # 4) Assign remaining bits to LSB.
+    for idx in range(total_bits):
+        if not assignment[idx]:
+            if lsb_used >= target_lsb:
+                raise ValueError("LSB capacity exhausted during schedule construction.")
+            assignment[idx] = "lsb"
+            lsb_used += 1
+
+    warning = ""
+    if target_dct * 2 != total_bits:
+        warning = f"Adaptive ratio applied: DCT={target_dct}, LSB={target_lsb}."
+    return assignment, warning
+
+
+def _interleaved_modes(dct_count: int, lsb_count: int) -> List[str]:
+    modes: List[str] = []
+    i = 0
+    j = 0
+    while i < dct_count or j < lsb_count:
+        if i < dct_count:
+            modes.append("dct")
+            i += 1
+        if j < lsb_count:
+            modes.append("lsb")
+            j += 1
+    return modes
+
+
 def _expand_bits(bits: Sequence[int]) -> List[int]:
     out: List[int] = []
     for bit in bits:
@@ -319,93 +472,168 @@ def _collapse_with_repetition(bits: Sequence[int], repetition: int) -> List[int]
 
 
 def embed_payload(image: np.ndarray, payload_bytes: bytes, rs_parity: int, seed: int) -> np.ndarray:
-    stego, _ = embed_payload_with_heatmap(image=image, payload_bytes=payload_bytes, rs_parity=rs_parity, seed=seed)
+    stego, _, _ = embed_payload_with_heatmap(image=image, payload_bytes=payload_bytes, rs_parity=rs_parity, seed=seed)
     return stego
 
 
-def _render_heatmap_with_legend(labels: np.ndarray, gradients: np.ndarray) -> np.ndarray:
-    overlay = np.zeros((labels.shape[0], labels.shape[1], 3), dtype=np.uint8)
-    overlay[:, :] = (45, 45, 45)  # none
+def _render_heatmap_with_legend(metadata: Dict[str, object]) -> np.ndarray:
+    h = int(metadata["height"])
+    w = int(metadata["width"])
+    block_size = int(metadata["block_size"])
+    canvas = np.zeros((h, w, 3), dtype=np.uint8)
+    canvas[:, :] = (35, 35, 35)
 
-    overlay[labels == LABEL_LSB] = (40, 175, 40)
-    overlay[labels == LABEL_DCT] = (255, 120, 20)
+    def fill_block(y: int, x: int, color: Tuple[int, int, int]) -> None:
+        canvas[y : y + block_size, x : x + block_size] = color
 
-    # Header component palettes with gradient intensity.
-    for label, base in (
-        (LABEL_HEADER_VERSION, (255, 210, 20)),
-        (LABEL_HEADER_LENGTH, (230, 65, 255)),
-        (LABEL_HEADER_RS, (30, 225, 255)),
-        (LABEL_HEADER_RESERVED, (120, 255, 180)),
-    ):
-        mask = labels == label
-        if np.any(mask):
-            g = gradients[mask].reshape(-1, 1)
-            low = np.array(base, dtype=np.float32) * 0.45
-            high = np.array(base, dtype=np.float32)
-            colors = (low + (high - low) * g).astype(np.uint8)
-            overlay[mask] = colors
+    header_blocks = {(int(y), int(x)) for y, x in metadata["header_blocks"]}
+    dct_blocks = {(int(y), int(x)) for y, x in metadata["dct_blocks"]}
+    lsb_blocks = {(int(y), int(x)) for y, x in metadata["lsb_blocks"]}
+    hybrid_blocks = {(int(y), int(x)) for y, x in metadata["hybrid_blocks"]}
+
+    for y, x in lsb_blocks - hybrid_blocks:
+        fill_block(y, x, (255, 255, 0))  # Cyan in BGR
+    for y, x in dct_blocks - hybrid_blocks:
+        fill_block(y, x, (0, 140, 255))  # Orange in BGR
+    for y, x in hybrid_blocks:
+        for by in range(block_size):
+            for bx in range(block_size):
+                if (by + bx) % 2 == 0:
+                    canvas[y + by, x + bx] = (0, 140, 255)
+                else:
+                    canvas[y + by, x + bx] = (255, 255, 0)
+    for y, x in header_blocks:
+        fill_block(y, x, (255, 0, 255))  # Magenta in BGR
 
     legend_items = [
-        ("Header: Version", (255, 210, 20)),
-        ("Header: Payload Length", (230, 65, 255)),
-        ("Header: RS Parity", (30, 225, 255)),
-        ("Header: Reserved", (120, 255, 180)),
-        ("DCT Embedded", (255, 120, 20)),
-        ("LSB Embedded", (40, 175, 40)),
-        ("No Embedding", (45, 45, 45)),
+        ("Header (Magenta)", (255, 0, 255)),
+        ("DCT Bits (Orange)", (0, 140, 255)),
+        ("LSB Bits (Cyan)", (255, 255, 0)),
+        ("Hybrid DCT+LSB (Checker)", (160, 160, 160)),
+        ("None", (35, 35, 35)),
     ]
 
     box_x, box_y = 12, 12
     row_h = 24
-    box_w = 280
+    box_w = 300
     box_h = 20 + row_h * len(legend_items)
-    cv2.rectangle(overlay, (box_x, box_y), (box_x + box_w, box_y + box_h), (20, 20, 20), -1)
-    cv2.rectangle(overlay, (box_x, box_y), (box_x + box_w, box_y + box_h), (180, 180, 180), 1)
-    cv2.putText(overlay, "Embedding Heatmap Legend", (box_x + 10, box_y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
-
+    cv2.rectangle(canvas, (box_x, box_y), (box_x + box_w, box_y + box_h), (20, 20, 20), -1)
+    cv2.rectangle(canvas, (box_x, box_y), (box_x + box_w, box_y + box_h), (190, 190, 190), 1)
+    cv2.putText(canvas, "Interleaved Heatmap Legend", (box_x + 10, box_y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (240, 240, 240), 1, cv2.LINE_AA)
     y = box_y + 28
     for name, color in legend_items:
-        cv2.rectangle(overlay, (box_x + 10, y - 10), (box_x + 26, y + 6), color, -1)
-        cv2.rectangle(overlay, (box_x + 10, y - 10), (box_x + 26, y + 6), (220, 220, 220), 1)
-        cv2.putText(overlay, name, (box_x + 34, y + 3), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 235, 235), 1, cv2.LINE_AA)
+        if "Checker" in name:
+            cv2.rectangle(canvas, (box_x + 10, y - 10), (box_x + 26, y + 6), (0, 140, 255), -1)
+            for ky in range(y - 10, y + 6):
+                for kx in range(box_x + 10, box_x + 26):
+                    if (kx + ky) % 2:
+                        canvas[ky, kx] = (255, 255, 0)
+        else:
+            cv2.rectangle(canvas, (box_x + 10, y - 10), (box_x + 26, y + 6), color, -1)
+        cv2.rectangle(canvas, (box_x + 10, y - 10), (box_x + 26, y + 6), (220, 220, 220), 1)
+        cv2.putText(canvas, name, (box_x + 34, y + 3), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 235, 235), 1, cv2.LINE_AA)
         y += row_h
-    return overlay
+    return canvas
 
 
-def embed_payload_with_heatmap(image: np.ndarray, payload_bytes: bytes, rs_parity: int, seed: int) -> Tuple[np.ndarray, np.ndarray]:
+def _build_heatmap_metadata(
+    image: np.ndarray,
+    header_carriers: Sequence[Tuple[int, int, int, int]],
+    dct_payload_carriers: Sequence[Tuple[int, int, int, int]],
+    lsb_payload_carriers: Sequence[Tuple[int, int, int]],
+    warning: str,
+) -> Dict[str, object]:
+    header_blocks = sorted({(y, x) for y, x, _, _ in header_carriers})
+    dct_blocks = sorted({(y, x) for y, x, _, _ in dct_payload_carriers})
+    lsb_blocks = sorted({((y // BLOCK_SIZE) * BLOCK_SIZE, (x // BLOCK_SIZE) * BLOCK_SIZE) for y, x, _ in lsb_payload_carriers})
+    hybrid = sorted(set(dct_blocks).intersection(set(lsb_blocks)))
+    return {
+        "height": int(image.shape[0]),
+        "width": int(image.shape[1]),
+        "block_size": BLOCK_SIZE,
+        "header_blocks": [[y, x] for y, x in header_blocks],
+        "dct_blocks": [[y, x] for y, x in dct_blocks],
+        "lsb_blocks": [[y, x] for y, x in lsb_blocks],
+        "hybrid_blocks": [[y, x] for y, x in hybrid],
+        "warning": warning,
+    }
+
+
+def embed_payload_with_heatmap(
+    image: np.ndarray,
+    payload_bytes: bytes,
+    rs_parity: int,
+    seed: int,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, object]]:
     stego = image.copy()
-    dct_blocks, lsb_blocks, _, _ = _build_block_groups(stego, seed)
-    lsb_carrier_blocks = _all_blocks(stego, seed)
-    payload_bits = bytes_to_bits(payload_bytes)
-    protected_bits = _expand_bits(payload_bits)
+    required_header_carriers = HEADER_SIZE_BITS * HEADER_REPETITION
+    min_gold_blocks = int(np.ceil(required_header_carriers / len(MID_FREQ_COORDS)))
+    gold_blocks, silver_blocks = _build_gold_silver_blocks(stego, seed, min_gold_blocks=min_gold_blocks)
+    dct_carriers = _make_dct_carriers(gold_blocks)
+    lsb_carriers = _make_lsb_carriers(silver_blocks)
+
     header_bits = _header_bits(payload_length=len(payload_bytes), rs_parity=rs_parity)
-    total_bits_needed = len(protected_bits)
-    total_bits_available = _available_capacity_bits(dct_blocks, lsb_carrier_blocks)
-    if total_bits_needed > total_bits_available:
-        raise ValueError("Capacity exceeded")
+    if len(dct_carriers) < required_header_carriers:
+        raise ValueError("Insufficient GOLD capacity for DCT-only header.")
 
-    labels = np.zeros((stego.shape[0], stego.shape[1]), dtype=np.uint8)
-    gradients = np.zeros((stego.shape[0], stego.shape[1]), dtype=np.float32)
+    header_carriers = dct_carriers[:required_header_carriers]
+    dct_payload_carriers = dct_carriers[required_header_carriers:]
+    for i, bit in enumerate(header_bits):
+        for r in range(HEADER_REPETITION):
+            carrier_idx = i + (r * HEADER_SIZE_BITS)
+            _embed_dct_bit_at_carrier(stego, header_carriers[carrier_idx], bit)
 
-    _embed_header_with_labels(stego, header_bits, labels, gradients)
-    index = 0
-    for y, x in lsb_carrier_blocks:
-        if index >= len(protected_bits):
-            break
-        index = _embed_in_lsb_block_with_labels(stego, y, x, protected_bits, index, labels)
-    for y, x in dct_blocks:
-        if index >= len(protected_bits):
-            break
-        index = _embed_in_dct_block_with_labels(stego, y, x, protected_bits, index, labels)
+    payload_bits = bytes_to_bits(payload_bytes)
+    assignment, warning = _compute_domain_assignment(
+        total_bits=len(payload_bits),
+        data_len_bytes=len(payload_bytes) - rs_parity,
+        rs_parity=rs_parity,
+        dct_capacity=len(dct_payload_carriers),
+        lsb_capacity=len(lsb_carriers),
+    )
 
-    if index != len(protected_bits):
-        raise RuntimeError("Failed to embed all payload bits.")
-    heatmap = _render_heatmap_with_legend(labels, gradients)
-    return stego, heatmap
+    dct_indices = [i for i, mode in enumerate(assignment) if mode == "dct"]
+    lsb_indices = [i for i, mode in enumerate(assignment) if mode == "lsb"]
+
+    modes = _interleaved_modes(len(dct_indices), len(lsb_indices))
+    d_pos = 0
+    l_pos = 0
+    used_dct_carriers: List[Tuple[int, int, int, int]] = []
+    used_lsb_carriers: List[Tuple[int, int, int]] = []
+    for mode in modes:
+        if mode == "dct":
+            bit_idx = dct_indices[d_pos]
+            carrier = dct_payload_carriers[d_pos]
+            _embed_dct_bit_at_carrier(stego, carrier, payload_bits[bit_idx])
+            used_dct_carriers.append(carrier)
+            d_pos += 1
+        else:
+            bit_idx = lsb_indices[l_pos]
+            y, x, c = lsb_carriers[l_pos]
+            stego[y, x, c] = np.uint8((int(stego[y, x, c]) & 0xFE) | int(payload_bits[bit_idx]))
+            used_lsb_carriers.append((y, x, c))
+            l_pos += 1
+
+    metadata = _build_heatmap_metadata(stego, header_carriers, used_dct_carriers, used_lsb_carriers, warning)
+    heatmap = _render_heatmap_with_legend(metadata)
+    return stego, heatmap, metadata
 
 
 def extract_payload(image: np.ndarray, seed: int) -> Tuple[bytes, int]:
-    header = _extract_header(image)
+    required_header_carriers = HEADER_SIZE_BITS * HEADER_REPETITION
+    min_gold_blocks = int(np.ceil(required_header_carriers / len(MID_FREQ_COORDS)))
+    gold_blocks, silver_blocks = _build_gold_silver_blocks(image, seed, min_gold_blocks=min_gold_blocks)
+    dct_carriers = _make_dct_carriers(gold_blocks)
+    lsb_carriers = _make_lsb_carriers(silver_blocks)
+    if len(dct_carriers) < required_header_carriers:
+        raise ValueError("Insufficient GOLD capacity for DCT-only header extraction.")
+    header_carriers = dct_carriers[:required_header_carriers]
+    expanded_header: List[int] = []
+    for i in range(HEADER_SIZE_BITS):
+        for r in range(HEADER_REPETITION):
+            carrier_idx = i + (r * HEADER_SIZE_BITS)
+            expanded_header.append(_extract_dct_bit_at_carrier(image, header_carriers[carrier_idx]))
+    header = _collapse_with_repetition(expanded_header, HEADER_REPETITION)
     version, payload_len, rs_parity, reserved = _parse_header(header)
     if version != VERSION:
         raise ValueError("Invalid header version.")
@@ -416,23 +644,32 @@ def extract_payload(image: np.ndarray, seed: int) -> Tuple[bytes, int]:
     if rs_parity <= 0:
         raise ValueError("Invalid RS parity in header.")
 
-    needed_bits = payload_len * 8
-    needed_protected_bits = needed_bits * BIT_REPETITION
-    dct_blocks, lsb_blocks, _, _ = _build_block_groups(image, seed)
-    lsb_carrier_blocks = _all_blocks(image, seed)
-    if needed_protected_bits > _available_capacity_bits(dct_blocks, lsb_carrier_blocks):
+    total_bits = payload_len * 8
+    dct_payload_carriers = dct_carriers[required_header_carriers:]
+    assignment, _ = _compute_domain_assignment(
+        total_bits=total_bits,
+        data_len_bytes=payload_len - rs_parity,
+        rs_parity=rs_parity,
+        dct_capacity=len(dct_payload_carriers),
+        lsb_capacity=len(lsb_carriers),
+    )
+    dct_indices = [i for i, mode in enumerate(assignment) if mode == "dct"]
+    lsb_indices = [i for i, mode in enumerate(assignment) if mode == "lsb"]
+    if len(dct_indices) > len(dct_payload_carriers) or len(lsb_indices) > len(lsb_carriers):
         raise ValueError("Header payload length exceeds capacity.")
 
-    bits: List[int] = []
-    for y, x in lsb_carrier_blocks:
-        if len(bits) >= needed_protected_bits:
-            break
-        _extract_from_lsb_block(image, y, x, bits, needed_protected_bits)
-    for y, x in dct_blocks:
-        if len(bits) >= needed_protected_bits:
-            break
-        _extract_from_dct_block(image, y, x, bits, needed_protected_bits)
-
-    if len(bits) != needed_protected_bits:
-        raise ValueError("Failed to extract full payload.")
-    return bits_to_bytes(_collapse_bits(bits)), rs_parity
+    recovered_bits = [0] * total_bits
+    modes = _interleaved_modes(len(dct_indices), len(lsb_indices))
+    d_pos = 0
+    l_pos = 0
+    for mode in modes:
+        if mode == "dct":
+            bit_idx = dct_indices[d_pos]
+            recovered_bits[bit_idx] = _extract_dct_bit_at_carrier(image, dct_payload_carriers[d_pos])
+            d_pos += 1
+        else:
+            bit_idx = lsb_indices[l_pos]
+            y, x, c = lsb_carriers[l_pos]
+            recovered_bits[bit_idx] = int(image[y, x, c]) & 1
+            l_pos += 1
+    return bits_to_bytes(recovered_bits), rs_parity

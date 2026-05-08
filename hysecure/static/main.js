@@ -6,7 +6,7 @@ const extractBtn = document.getElementById("extract-btn");
 const similarityBtn = document.getElementById("similarity-btn");
 const steganalysisBtn = document.getElementById("steganalysis-btn");
 const analysisSummary = document.getElementById("analysis-summary");
-const heatmapPreview = document.getElementById("heatmap-preview");
+const heatmapCanvas = document.getElementById("heatmap-canvas");
 
 let histChart = null;
 let deltaChart = null;
@@ -31,6 +31,32 @@ function setBusy(isBusy, text = "Working...") {
 function b64ToBlob(b64, mime) {
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   return new Blob([bytes], { type: mime });
+}
+
+function drawHeatmapFromMetadata(meta) {
+  const bs = meta.block_size;
+  heatmapCanvas.width = meta.width;
+  heatmapCanvas.height = meta.height;
+  heatmapCanvas.classList.remove("hidden");
+  const ctx = heatmapCanvas.getContext("2d");
+  ctx.fillStyle = "#232323";
+  ctx.fillRect(0, 0, meta.width, meta.height);
+
+  const drawBlock = (y, x, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, bs, bs);
+  };
+  for (const [y, x] of meta.lsb_blocks) drawBlock(y, x, "#00FFFF");
+  for (const [y, x] of meta.dct_blocks) drawBlock(y, x, "#FF8C00");
+  for (const [y, x] of meta.hybrid_blocks) {
+    for (let by = 0; by < bs; by++) {
+      for (let bx = 0; bx < bs; bx++) {
+        ctx.fillStyle = (bx + by) % 2 === 0 ? "#FF8C00" : "#00FFFF";
+        ctx.fillRect(x + bx, y + by, 1, 1);
+      }
+    }
+  }
+  for (const [y, x] of meta.header_blocks) drawBlock(y, x, "#FF00FF");
 }
 
 function fmt(value, digits = 6) {
@@ -145,10 +171,10 @@ embedBtn.addEventListener("click", async () => {
     a3.download = "embedding_heatmap.png";
     a3.click();
 
-    heatmapPreview.src = heatmapUrl;
-    heatmapPreview.classList.remove("hidden");
+    drawHeatmapFromMetadata(data.heatmap_metadata);
 
-    setStatus("Embed successful. Downloaded stego.png, private_key.pem, and embedding_heatmap.png.");
+    const warning = data.heatmap_metadata.warning ? ` ${data.heatmap_metadata.warning}` : "";
+    setStatus(`Embed successful. Downloaded stego.png, private_key.pem, and embedding_heatmap.png.${warning}`);
     setBusy(false);
   } catch (err) {
     setStatus(`Embed error: ${err}`, false);

@@ -47,7 +47,7 @@ async def embed(image: UploadFile = File(...), message: str = Form(...), key: st
         crypto_payload = build_crypto_payload(message.encode("utf-8"), key, public_key)
         nsym = compute_nsym(len(crypto_payload))
         protected = rs_encode(crypto_payload, nsym)
-        stego, heatmap = embed_payload_with_heatmap(decoded, protected, nsym, seed)
+        stego, heatmap, heatmap_metadata = embed_payload_with_heatmap(decoded, protected, nsym, seed)
         ok, encoded = cv2.imencode(".png", stego)
         if not ok:
             return _err("Failed to encode stego image.")
@@ -58,6 +58,7 @@ async def embed(image: UploadFile = File(...), message: str = Form(...), key: st
             "status": "ok",
             "stego_image_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
             "heatmap_image_b64": base64.b64encode(encoded_hm.tobytes()).decode("ascii"),
+            "heatmap_metadata": heatmap_metadata,
             "private_key_pem_b64": base64.b64encode(private_key).decode("ascii"),
         }
     except Exception as exc:
