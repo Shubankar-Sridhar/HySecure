@@ -30,6 +30,11 @@
         >
           Embed
         </button>
+        <div class="pt-2">
+          <h3 class="font-semibold text-cyan-300">Embedding Heatmap Preview</h3>
+          <p class="text-xs text-slate-400">Color overlay includes header components, DCT, LSB, and non-embedded regions with legend.</p>
+          <img id="heatmap-preview" alt="Embedding heatmap preview" class="mt-2 max-h-80 rounded border border-slate-700 hidden" />
+        </div>
       </section>
 
       <section class="p-4 rounded-lg bg-slate-900 border border-slate-700 space-y-3">
@@ -46,6 +51,11 @@
           Extract
         </button>
       </section>
+
+      <div id="status" class="p-3 bg-slate-900 border border-slate-700 rounded flex items-center gap-3">
+        <div id="spinner" class="hidden w-4 h-4 border-2 border-slate-400 border-t-transparent rounded-full animate-spin"></div>
+        <span id="status-text">Ready.</span>
+      </div>
 
       <section class="p-4 rounded-lg bg-slate-900 border border-slate-700 space-y-4">
         <h2 class="text-xl font-semibold">Independent Analysis (Similarity + Steganalysis)</h2>
@@ -108,10 +118,6 @@
         </div>
       </section>
 
-      <div id="status" class="p-3 bg-slate-900 border border-slate-700 rounded flex items-center gap-3">
-        <div id="spinner" class="hidden w-4 h-4 border-2 border-slate-400 border-t-transparent rounded-full animate-spin"></div>
-        <span id="status-text">Ready.</span>
-      </div>
     </div>
     <script src="/static/main.js"></script>
   </body>

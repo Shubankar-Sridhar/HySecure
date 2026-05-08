@@ -6,6 +6,7 @@ const extractBtn = document.getElementById("extract-btn");
 const similarityBtn = document.getElementById("similarity-btn");
 const steganalysisBtn = document.getElementById("steganalysis-btn");
 const analysisSummary = document.getElementById("analysis-summary");
+const heatmapPreview = document.getElementById("heatmap-preview");
 
 let histChart = null;
 let deltaChart = null;
@@ -123,8 +124,10 @@ embedBtn.addEventListener("click", async () => {
       return;
     }
     const stegoBlob = b64ToBlob(data.stego_image_b64, "image/png");
+    const heatmapBlob = b64ToBlob(data.heatmap_image_b64, "image/png");
     const pkBlob = b64ToBlob(data.private_key_pem_b64, "application/x-pem-file");
     const stegoUrl = URL.createObjectURL(stegoBlob);
+    const heatmapUrl = URL.createObjectURL(heatmapBlob);
     const pkUrl = URL.createObjectURL(pkBlob);
 
     const a1 = document.createElement("a");
@@ -137,7 +140,15 @@ embedBtn.addEventListener("click", async () => {
     a2.download = "private_key.pem";
     a2.click();
 
-    setStatus("Embed successful. Downloaded stego.png and private_key.pem.");
+    const a3 = document.createElement("a");
+    a3.href = heatmapUrl;
+    a3.download = "embedding_heatmap.png";
+    a3.click();
+
+    heatmapPreview.src = heatmapUrl;
+    heatmapPreview.classList.remove("hidden");
+
+    setStatus("Embed successful. Downloaded stego.png, private_key.pem, and embedding_heatmap.png.");
     setBusy(false);
   } catch (err) {
     setStatus(`Embed error: ${err}`, false);

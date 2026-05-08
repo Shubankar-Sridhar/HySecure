@@ -26,6 +26,14 @@ VERSION = 1
 BIT_REPETITION = 5
 HEADER_REPETITION = 7
 
+LABEL_NONE = 0
+LABEL_LSB = 1
+LABEL_DCT = 2
+LABEL_HEADER_VERSION = 10
+LABEL_HEADER_LENGTH = 11
+LABEL_HEADER_RS = 12
+LABEL_HEADER_RESERVED = 13
+
 
 def load_png_rgb(path: str) -> np.ndarray:
     if not path.lower().endswith(".png"):
@@ -138,6 +146,47 @@ def _embed_header(image: np.ndarray, header_bits: Sequence[int]) -> None:
             idx += 1
 
 
+def _header_label_for_bit_index(bit_idx: int) -> int:
+    if bit_idx < 8:
+        return LABEL_HEADER_VERSION
+    if bit_idx < 40:
+        return LABEL_HEADER_LENGTH
+    if bit_idx < 56:
+        return LABEL_HEADER_RS
+    return LABEL_HEADER_RESERVED
+
+
+def _embed_header_with_labels(image: np.ndarray, header_bits: Sequence[int], labels: np.ndarray, gradients: np.ndarray) -> None:
+    h, w, _ = image.shape
+    positions = list(flatten_indices(h, w))
+    required = HEADER_SIZE_BITS * HEADER_REPETITION
+    if len(positions) < required:
+        raise ValueError("Image too small for header.")
+    idx = 0
+    for bit_idx, bit in enumerate(header_bits):
+        component_label = _header_label_for_bit_index(bit_idx)
+        # Gradient encodes bit progress inside each header component.
+        if component_label == LABEL_HEADER_VERSION:
+            local_idx = bit_idx
+            span = 8
+        elif component_label == LABEL_HEADER_LENGTH:
+            local_idx = bit_idx - 8
+            span = 32
+        elif component_label == LABEL_HEADER_RS:
+            local_idx = bit_idx - 40
+            span = 16
+        else:
+            local_idx = bit_idx - 56
+            span = 8
+        gradient = (local_idx + 1) / float(span)
+        for _ in range(HEADER_REPETITION):
+            y, x, c = positions[idx]
+            image[y, x, c] = np.uint8((int(image[y, x, c]) & 0xFE) | int(bit))
+            labels[y, x] = component_label
+            gradients[y, x] = gradient
+            idx += 1
+
+
 def _extract_header(image: np.ndarray) -> List[int]:
     h, w, _ = image.shape
     positions = list(flatten_indices(h, w))
@@ -161,6 +210,32 @@ def _embed_in_lsb_block(image: np.ndarray, y: int, x: int, bits: Sequence[int], 
                     return idx
                 block[by, bx, c] = np.uint8((int(block[by, bx, c]) & 0xFE) | int(bits[idx]))
                 idx += 1
+    return idx
+
+
+def _embed_in_lsb_block_with_labels(
+    image: np.ndarray,
+    y: int,
+    x: int,
+    bits: Sequence[int],
+    start: int,
+    labels: np.ndarray,
+) -> int:
+    idx = start
+    block = image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, :]
+    for by in range(BLOCK_SIZE):
+        for bx in range(BLOCK_SIZE):
+            if idx >= len(bits):
+                return idx
+            wrote = False
+            for c in range(3):
+                if idx >= len(bits):
+                    break
+                block[by, bx, c] = np.uint8((int(block[by, bx, c]) & 0xFE) | int(bits[idx]))
+                idx += 1
+                wrote = True
+            if wrote and labels[y + by, x + bx] == LABEL_NONE:
+                labels[y + by, x + bx] = LABEL_LSB
     return idx
 
 
@@ -189,6 +264,21 @@ def _embed_in_dct_block(image: np.ndarray, y: int, x: int, bits: Sequence[int], 
         idx += 1
     rebuilt = cv2.idct(coeff)
     image[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE, 0] = np.clip(rebuilt, 0, 255).astype(np.uint8)
+    return idx
+
+
+def _embed_in_dct_block_with_labels(
+    image: np.ndarray,
+    y: int,
+    x: int,
+    bits: Sequence[int],
+    start: int,
+    labels: np.ndarray,
+) -> int:
+    idx = _embed_in_dct_block(image, y, x, bits, start)
+    if idx > start:
+        block_labels = labels[y : y + BLOCK_SIZE, x : x + BLOCK_SIZE]
+        block_labels[block_labels == LABEL_NONE] = LABEL_DCT
     return idx
 
 
@@ -229,6 +319,60 @@ def _collapse_with_repetition(bits: Sequence[int], repetition: int) -> List[int]
 
 
 def embed_payload(image: np.ndarray, payload_bytes: bytes, rs_parity: int, seed: int) -> np.ndarray:
+    stego, _ = embed_payload_with_heatmap(image=image, payload_bytes=payload_bytes, rs_parity=rs_parity, seed=seed)
+    return stego
+
+
+def _render_heatmap_with_legend(labels: np.ndarray, gradients: np.ndarray) -> np.ndarray:
+    overlay = np.zeros((labels.shape[0], labels.shape[1], 3), dtype=np.uint8)
+    overlay[:, :] = (45, 45, 45)  # none
+
+    overlay[labels == LABEL_LSB] = (40, 175, 40)
+    overlay[labels == LABEL_DCT] = (255, 120, 20)
+
+    # Header component palettes with gradient intensity.
+    for label, base in (
+        (LABEL_HEADER_VERSION, (255, 210, 20)),
+        (LABEL_HEADER_LENGTH, (230, 65, 255)),
+        (LABEL_HEADER_RS, (30, 225, 255)),
+        (LABEL_HEADER_RESERVED, (120, 255, 180)),
+    ):
+        mask = labels == label
+        if np.any(mask):
+            g = gradients[mask].reshape(-1, 1)
+            low = np.array(base, dtype=np.float32) * 0.45
+            high = np.array(base, dtype=np.float32)
+            colors = (low + (high - low) * g).astype(np.uint8)
+            overlay[mask] = colors
+
+    legend_items = [
+        ("Header: Version", (255, 210, 20)),
+        ("Header: Payload Length", (230, 65, 255)),
+        ("Header: RS Parity", (30, 225, 255)),
+        ("Header: Reserved", (120, 255, 180)),
+        ("DCT Embedded", (255, 120, 20)),
+        ("LSB Embedded", (40, 175, 40)),
+        ("No Embedding", (45, 45, 45)),
+    ]
+
+    box_x, box_y = 12, 12
+    row_h = 24
+    box_w = 280
+    box_h = 20 + row_h * len(legend_items)
+    cv2.rectangle(overlay, (box_x, box_y), (box_x + box_w, box_y + box_h), (20, 20, 20), -1)
+    cv2.rectangle(overlay, (box_x, box_y), (box_x + box_w, box_y + box_h), (180, 180, 180), 1)
+    cv2.putText(overlay, "Embedding Heatmap Legend", (box_x + 10, box_y + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
+
+    y = box_y + 28
+    for name, color in legend_items:
+        cv2.rectangle(overlay, (box_x + 10, y - 10), (box_x + 26, y + 6), color, -1)
+        cv2.rectangle(overlay, (box_x + 10, y - 10), (box_x + 26, y + 6), (220, 220, 220), 1)
+        cv2.putText(overlay, name, (box_x + 34, y + 3), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (235, 235, 235), 1, cv2.LINE_AA)
+        y += row_h
+    return overlay
+
+
+def embed_payload_with_heatmap(image: np.ndarray, payload_bytes: bytes, rs_parity: int, seed: int) -> Tuple[np.ndarray, np.ndarray]:
     stego = image.copy()
     dct_blocks, lsb_blocks, _, _ = _build_block_groups(stego, seed)
     lsb_carrier_blocks = _all_blocks(stego, seed)
@@ -240,20 +384,24 @@ def embed_payload(image: np.ndarray, payload_bytes: bytes, rs_parity: int, seed:
     if total_bits_needed > total_bits_available:
         raise ValueError("Capacity exceeded")
 
-    _embed_header(stego, header_bits)
+    labels = np.zeros((stego.shape[0], stego.shape[1]), dtype=np.uint8)
+    gradients = np.zeros((stego.shape[0], stego.shape[1]), dtype=np.float32)
+
+    _embed_header_with_labels(stego, header_bits, labels, gradients)
     index = 0
     for y, x in lsb_carrier_blocks:
         if index >= len(protected_bits):
             break
-        index = _embed_in_lsb_block(stego, y, x, protected_bits, index)
+        index = _embed_in_lsb_block_with_labels(stego, y, x, protected_bits, index, labels)
     for y, x in dct_blocks:
         if index >= len(protected_bits):
             break
-        index = _embed_in_dct_block(stego, y, x, protected_bits, index)
+        index = _embed_in_dct_block_with_labels(stego, y, x, protected_bits, index, labels)
 
     if index != len(protected_bits):
         raise RuntimeError("Failed to embed all payload bits.")
-    return stego
+    heatmap = _render_heatmap_with_legend(labels, gradients)
+    return stego, heatmap
 
 
 def extract_payload(image: np.ndarray, seed: int) -> Tuple[bytes, int]:

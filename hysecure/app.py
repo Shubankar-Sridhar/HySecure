@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from .crypto_vault import build_crypto_payload, generate_rsa_keypair, unpack_and_decrypt_crypto_payload
 from .ecc_handler import compute_nsym, rs_decode, rs_encode
-from .engine import embed_payload, extract_payload
+from .engine import embed_payload_with_heatmap, extract_payload
 from .similarity import compute_similarity_metrics
 from .steganalysis import compute_steganalysis
 from .utils import ensure_rgb_uint8, validate_seed, validate_user_key
@@ -47,13 +47,17 @@ async def embed(image: UploadFile = File(...), message: str = Form(...), key: st
         crypto_payload = build_crypto_payload(message.encode("utf-8"), key, public_key)
         nsym = compute_nsym(len(crypto_payload))
         protected = rs_encode(crypto_payload, nsym)
-        stego = embed_payload(decoded, protected, nsym, seed)
+        stego, heatmap = embed_payload_with_heatmap(decoded, protected, nsym, seed)
         ok, encoded = cv2.imencode(".png", stego)
         if not ok:
             return _err("Failed to encode stego image.")
+        ok_hm, encoded_hm = cv2.imencode(".png", heatmap)
+        if not ok_hm:
+            return _err("Failed to encode heatmap image.")
         return {
             "status": "ok",
             "stego_image_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
+            "heatmap_image_b64": base64.b64encode(encoded_hm.tobytes()).decode("ascii"),
             "private_key_pem_b64": base64.b64encode(private_key).decode("ascii"),
         }
     except Exception as exc:
