@@ -31,6 +31,8 @@ def load_png_rgb(path: str) -> np.ndarray:
     if not path.lower().endswith(".png"):
         raise ValueError("Only PNG input is allowed.")
     image = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if image is None:
+        raise FileNotFoundError(f"Could not open or find the image at: {path}")
     image = ensure_rgb_uint8(image)
     return image
 

@@ -1,4 +1,4 @@
-"""Reed-Solomon ECC handling for HySecure v2."""
+"""Reed-Solomon ECC handling"""
 
 from __future__ import annotations
 

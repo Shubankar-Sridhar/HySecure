@@ -1,5 +1,3 @@
-"""Global constants for HySecure v2."""
-
 BLOCK_SIZE = 8
 ENTROPY_SCALE = 1_000_000
 

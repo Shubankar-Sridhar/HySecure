@@ -1,4 +1,4 @@
-"""Cryptographic primitives for HySecure v2."""
+"""Cryptographic primitives"""
 
 from __future__ import annotations
 
