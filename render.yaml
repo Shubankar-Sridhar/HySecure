@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: hysecure-v2-app
+    name: hysecure-app
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
