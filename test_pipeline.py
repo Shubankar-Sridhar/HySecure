@@ -1,4 +1,4 @@
-"""Mandatory test pipeline for HySecure v2."""
+"""Mandatory test pipeline for HySecure."""
 
 from __future__ import annotations
 
